@@ -185,7 +185,7 @@ header .meta{opacity:.8;font-size:15px}
   padding:12px 20px;border-radius:14px;font-weight:500;display:none;z-index:20;
 }
 .toast.show{display:block}
-.toast{max-width:min(560px,92vw);text-align:center}
+.toast{max-width:min(560px,92vw);text-align:center;pointer-events:none}
 
 a.method,a.ghost{text-decoration:none;color:inherit}
 a.ghost{display:inline-flex;align-items:center}
@@ -292,6 +292,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 </div>
 
 <button class="hdrhandle" id="hdrHandle" aria-label="Afficher le menu du haut"></button>
+<input type="file" id="bkFile" accept="application/json,.json" hidden>
 <div class="overlay" id="overlay" role="dialog" aria-modal="true"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
 
@@ -344,7 +345,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   var pay = null;           // état de la modale de paiement
   var timer = null;
   /* ---------- Réglages (nom de la caisse) ---------- */
-  var APP_VERSION = "1.0.2", APP_DATE = "13/10/2026";   // à incrémenter à chaque mise à jour
+  var APP_VERSION = "1.1.0", APP_DATE = "04/11/2026";   // à incrémenter à chaque mise à jour
   var CFG_KEY = "caisse-cfg";
   function loadCfg(){
     var d = {device:"Caisse 1", token:""};
@@ -359,7 +360,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
   function viewSettings(){
     openSheet(
-      `<h2>Réglages</h2><p class="sub">Ces réglages sont propres à cette tablette.</p>`+
+      `<h2>Réglages</h2><p class="sub">Le code d'accès est mémorisé sur cette tablette ; le reste est enregistré sur le serveur.</p>`+
       `<div class="form">`+
       `<label class="field"><span>Nom de cette caisse (visible dans l'historique)</span><input id="cfgDev" value="${esc(cfg.device)}" placeholder="ex. Bar, Terrasse" autocomplete="off" spellcheck="false"></label>`+
       `<label class="field"><span>Code d'accès de la caisse (variable CAISSE_TOKEN)</span><input id="cfgTok" type="password" value="${esc(cfg.token)}" placeholder="Le code défini dans Netlify" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`+
@@ -370,7 +371,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       `<div class="row" style="margin:10px 0"><button class="ghost" data-solopair>Appairer</button></div>`+
       `<p class="detail" id="soloMsg" role="status"></p></div>`+
       `<p class="detail" style="margin:12px 0 0">Version ${APP_VERSION} (${APP_DATE}) · Netlify + SumUp Solo</p>`+
-      `<p class="detail" style="margin:4px 0 0">Affichage : ${esc(displayInfo())}</p>`+
+      `<p class="detail" style="margin:4px 0 0">Affichage : ${esc(displayInfo())}<br>Stockage : ${esc(storageText())}<br>Base : ${esc(dbLabel())}<br>Adresse : ${esc(location.host || location.protocol)}</p>`+
       `<div class="row" style="margin-top:12px"><button class="ghost" data-close>Fermer</button><span class="grow"></span><button class="primary" style="margin-top:0" data-save>Enregistrer</button></div>`
     );
   }
@@ -427,6 +428,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       try {
         var ref = db.doc("catalogue/main");
         catUnsub = ref.onSnapshot(function(snap){
+          if(window.__catWait){ window.__catWait = false; renderTabs(); renderGrid(); }
           var c = snap.exists ? sanitizeCatalogue(clone(snap.data())) : null;
           if(c && c.ts > catTs){
             try { localStorage.setItem(CAT_KEY, JSON.stringify(c)); } catch(e){}
@@ -446,11 +448,16 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 
   /* ---------- Menu ---------- */
   function renderTabs(){
+    if(window.__catWait){ $("tabs").innerHTML = ""; return; }
     $("tabs").innerHTML = visibleCats().map(function(c){
       return '<button class="tab" role="tab" data-cat="'+esc(c.id)+'" aria-selected="'+(c.id===currentCat)+'"><span aria-hidden="true">'+esc(c.ico)+'</span>'+esc(c.label)+'</button>';
     }).join("");
   }
   function renderGrid(){
+    if(window.__catWait){
+      $("grid").innerHTML = '<div class="empty" style="grid-column:1/-1">'+(cfg.token ? "Chargement du catalogue…<br>La connexion est nécessaire." : "Saisissez le code d\'accès dans Réglages<br>pour charger le catalogue.")+'</div>';
+      return;
+    }
     var cat = CATEGORIES.filter(function(c){return c.id===currentCat;})[0];
     var list = cat ? DRINKS.filter(function(d){ return d.cat===currentCat && d.active!==false; }) : [];
     $("grid").innerHTML = list.length ? list.map(function(d){
@@ -480,6 +487,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     renderGrid();
   }
   function add(id,delta){
+    if(window.__catWait) return;      // catalogue pas encore chargé : on ne vend rien
     cart[id] = (cart[id]||0)+delta;
     if(cart[id]<=0) delete cart[id];
     renderCart();
@@ -487,7 +495,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 
   /* ---------- Paiement ---------- */
   function openSheet(html){ $("sheet").innerHTML = html; $("overlay").classList.add("open"); }
-  function closeSheet(){ $("overlay").classList.remove("open"); clearTimeout(timer); pay=null; adm=null; }
+  function closeSheet(){ $("overlay").classList.remove("open"); clearTimeout(timer); pay=null; adm=null; window.__adminHash = null; }
 
   function viewMethods(){
     pay = {};
@@ -727,15 +735,19 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     if(ds.wipeask!==undefined){ viewWipe(); return; }
     if(ds.adminback!==undefined){ viewAdmin(); return; }
     if(ds.refresh!==undefined){ showAdmin(); return; }
+    if(ds.adminretry!==undefined){ openAdmin(); return; }
     if(ds.pointage!==undefined){ viewPointage(dayKey(Date.now())); return; }
     if(ds.tick){ ptTick(ds.tick, el); return; }
     if(ds.ptsave!==undefined){ ptSave(); return; }
     if(ds.catOpen!==undefined){ openCatalogue(); return; }
+    if(ds.bksave!==undefined){ backupSave(); return; }
+    if(ds.bkrestore!==undefined){ backupPick(); return; }
+    if(ds.bkok!==undefined){ backupApply(); return; }
     if(ds.ce!==undefined){ catClick(ds.ce, el); return; }
     if(ds.wipe!==undefined){ wipeAll(); return; }
     if(ds.save!==undefined){
       cfg.device = $("cfgDev").value.trim() || "Caisse 1"; cfg.token = $("cfgTok").value.trim();
-      saveCfg(); closeSheet(); toast("Réglages enregistrés"); refreshSolo(); return;
+      saveCfg(); closeSheet(); toast("Réglages enregistrés"); refreshSolo(); pushSettings(); subscribeCatalogue(); syncOrders(); checkBase(); return;
     }
   });
 
@@ -778,8 +790,31 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   document.addEventListener("webkitfullscreenchange", applyFs);
   try { var mq = matchMedia("(display-mode: fullscreen)"); if(mq.addEventListener) mq.addEventListener("change", applyFs); } catch(e){}
   $("hdrHandle").addEventListener("click", showHeaderBriefly);
+  $("bkFile").addEventListener("change", function(){ backupRead(this.files && this.files[0]); });
   document.querySelector("header").addEventListener("click", function(){ if(document.body.classList.contains("show-header")) showHeaderBriefly(); });
   applyFs();
+  /* ---------- Contrôle du stockage ---------- */
+  var storageState = {ok:true, persisted:null};
+  function checkStorage(){
+    var ok = false;
+    try { localStorage.setItem("caisse-test","1"); ok = localStorage.getItem("caisse-test") === "1"; localStorage.removeItem("caisse-test"); } catch(e){}
+    storageState.ok = ok && /^https?:$/.test(location.protocol || "https:");
+    try {
+      if(navigator.storage && navigator.storage.persisted){
+        navigator.storage.persisted().then(function(p){
+          storageState.persisted = p;
+          if(!p && navigator.storage.persist) navigator.storage.persist().then(function(g){ storageState.persisted = g; }, function(){});
+        }, function(){});
+      }
+    } catch(e){}
+    if(!storageState.ok) toast("Le stockage de cette page est bloqué : réglages, catalogue et commandes ne seront PAS conservés. Ouvrez la caisse via son adresse https dans Chrome (pas depuis un fichier, ni en navigation privée).", 15000);
+  }
+  function storageText(){
+    if(!storageState.ok) return "⚠ non conservé (stockage bloqué, ou page ouverte depuis un fichier)";
+    if(storageState.persisted === true) return "conservé durablement";
+    return "actif, mais le navigateur peut l'effacer si la tablette manque de place (installez l'application et sauvegardez régulièrement)";
+  }
+  checkStorage();
   $("btnTheme").addEventListener("click", function(){
     var r = document.documentElement;
     var dark = r.dataset.theme ? r.dataset.theme==="dark" : matchMedia("(prefers-color-scheme: dark)").matches;
@@ -876,8 +911,12 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     var o = (adm && adm.data) ? adm.data.orders.slice() : readOrders();
     openSheet('<div class="center"><h2>Suppression en cours…</h2><p class="sub">Ne fermez pas la page.</p></div>');
     var db = await getDb(), failed = 0;
-    for(var i=0; i<o.length; i++){
-      if(db && o[i].synced){ try { await db.collection("orders").doc(o[i].id).delete(); } catch(e){ failed++; } }
+    if(db && db.deleteAllOrders){
+      try { await db.deleteAllOrders(); } catch(e){ failed = 1; }
+    } else {
+      for(var i=0; i<o.length; i++){
+        if(db && o[i].synced){ try { await db.collection("orders").doc(o[i].id).delete(); } catch(e){ failed++; } }
+      }
     }
     writeOrders([]);
     if(failed) toast(failed+" commande(s) n'ont pas pu être supprimées de la base");
@@ -891,7 +930,20 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     } catch(e){ return "p:"+s; }
   }
   function hasPin(){ try { return !!localStorage.getItem(PIN_KEY); } catch(e){ return false; } }
-  function openAdmin(){ adm = {mode: hasPin() ? "enter" : "create", buf:"", first:"", err:""}; viewPin(); }
+  async function pinExists(){ return hasPin(); }
+  async function pinVerify(h){ var stored = null; try { stored = localStorage.getItem(PIN_KEY); } catch(e){} return {ok: h === stored}; }
+  async function pinStore(h){ try { localStorage.setItem(PIN_KEY, h); return true; } catch(e){ return false; } }
+  async function openAdmin(){
+    openSheet('<div class="center"><h2>Espace administrateur</h2><p class="sub">Chargement…</p></div>');
+    var has = false;
+    try { has = await pinExists(); }
+    catch(e){
+      openSheet('<div class="center"><div class="check bad" aria-hidden="true">✕</div><h2>Espace administrateur</h2><p class="sub">Base injoignable : la connexion est nécessaire pour ouvrir l\'espace administrateur.</p>'+
+        '<div class="row" style="justify-content:center;margin-top:16px;flex-wrap:wrap"><button class="ghost" data-adminretry>Réessayer</button><button class="ghost" data-close>Fermer</button></div></div>');
+      return;
+    }
+    adm = {mode: has ? "enter" : "create", buf:"", first:"", err:""}; viewPin();
+  }
   function viewPin(){
     var titles = {
       enter:["Espace administrateur","Saisissez votre code."],
@@ -916,15 +968,18 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     var h = await sha(adm.buf);
     if(!adm) return;
     if(adm.mode==="enter"){
-      var stored = null; try { stored = localStorage.getItem(PIN_KEY); } catch(e){}
-      if(h===stored){ adm.buf=""; showAdmin(); }
-      else { adm.buf=""; adm.err="Code incorrect."; viewPin(); }
+      var v; try { v = await pinVerify(h); } catch(e){ v = {ok:false, msg:"Base injoignable : réessayez."}; }
+      if(!adm) return;
+      if(v.ok){ adm.buf=""; window.__adminHash = h; showAdmin(); }
+      else { adm.buf=""; adm.err = v.msg || "Code incorrect."; viewPin(); }
     } else if(adm.mode==="create"){
       adm.first=h; adm.mode="confirm"; adm.buf=""; viewPin();
     } else {
       if(h===adm.first){
-        try { localStorage.setItem(PIN_KEY, h); } catch(e){ toast("Code non mémorisé : stockage indisponible"); }
-        adm.buf=""; showAdmin(); toast("Code enregistré");
+        var saved = false; try { saved = await pinStore(h); } catch(e){}
+        if(!adm) return;
+        if(!saved){ adm.mode="create"; adm.buf=""; adm.first=""; adm.err="Enregistrement impossible, réessayez."; return viewPin(); }
+        adm.buf=""; window.__adminHash = h; showAdmin(); toast("Code enregistré");
       } else { adm.mode="create"; adm.buf=""; adm.first=""; adm.err="Les codes ne correspondent pas."; viewPin(); }
     }
   }
@@ -940,14 +995,14 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     }).join("");
     var banner = {
       ok: pending ? pending+" commande(s) pas encore envoyée(s) à la base : nouvel essai automatique." : "Base partagée connectée : toutes les commandes de toutes les caisses sont sauvegardées.",
-      off: "Stockage local : les commandes restent sur cette tablette et ne sont pas regroupées avec celles des autres caisses. Exportez-les régulièrement.",
-      denied: "Écriture refusée : le compte connecté n'a pas les droits sur la base. Les commandes restent sur cette tablette.",
+      off: "Serveur injoignable : les commandes restent sur cette tablette et seront envoyées dès que la connexion revient. Vérifiez aussi le code d'accès dans Réglages.",
+      denied: "Accès refusé : le code d'accès de la caisse (Réglages) est incorrect. Les commandes restent sur cette tablette.",
       full: "La base est pleine. Exportez puis videz l'historique pour continuer à enregistrer.",
       error: "Synchronisation en échec, nouvel essai automatique. Les commandes restent sur cette tablette."
     }[dbState] || "État de la base inconnu.";
     var dis = o.length ? "" : "disabled";
     openSheet(
-      `<h2>Administration</h2><p class="sub">Historique de cette tablette.</p>`+
+      `<h2>Administration</h2><p class="sub">Historique de toutes les caisses.</p>`+
       `<div class="stats"><div class="stat"><b>${o.length}</b><span>commandes</span></div><div class="stat"><b>${fmt(tot)}</b><span>chiffre d'affaires</span></div><div class="stat"><b>${fmt(avg)}</b><span>panier moyen</span></div></div>`+
       `<p class="detail" style="margin:0 0 8px">${banner}</p>`+
       (methods ? `<p class="detail" style="margin:0 0 12px">${methods}</p>` : "")+
@@ -956,6 +1011,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       `<button class="ghost" data-export="det" ${dis}>Export détaillé par article</button>`+
       `<button class="ghost" style="grid-column:1/-1;border-color:var(--ink)" data-cat-open>Catalogue des boissons (prix, catégories, visibilité)</button>`+
       `<button class="ghost" style="grid-column:1/-1;border-color:var(--ink)" data-pointage>Pointage de caisse (rapprochement SumUp)</button>`+
+      `<button class="ghost" data-bksave>Sauvegarder (fichier)</button><button class="ghost" data-bkrestore>Restaurer une sauvegarde</button>`+
       `<button class="ghost" data-newpin>Changer le code</button><button class="ghost danger" data-wipeask ${dis}>Vider l'historique</button></div>`+
       `<div class="row" style="margin-top:16px"><button class="ghost" data-close>Fermer</button><span class="grow"></span><button class="ghost" data-refresh>Actualiser</button></div>`
     );
@@ -963,7 +1019,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   function viewWipe(){
     var n = adm.data.orders.length;
     openSheet(
-      `<div class="center"><h2>Vider l'historique ?</h2><p class="sub">${n} commande(s) seront supprimées définitivement de cette tablette. Exportez-les d'abord si besoin. Le prochain numéro de commande est conservé.</p>`+
+      `<div class="center"><h2>Vider l'historique ?</h2><p class="sub">${n} commande(s) seront supprimées définitivement de la base et de toutes les caisses. Exportez-les d'abord si besoin. Le prochain numéro de commande est conservé.</p>`+
       `<div class="row" style="justify-content:center;margin-top:20px"><button class="ghost" data-adminback>Annuler</button><button class="ghost danger" data-wipe>Supprimer définitivement</button></div></div>`
     );
   }
@@ -993,7 +1049,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
         '<button class="chip danger" data-ce="deldrink" data-id="'+id+'">'+(conf?'Confirmer ?':'Supprimer')+'</button></div>';
     }).join("");
     openSheet(
-      `<h2>Catalogue des boissons</h2><p class="sub">Les changements s'appliquent à cette tablette après « Enregistrer ».</p>`+
+      `<h2>Catalogue des boissons</h2><p class="sub">Les changements s'appliquent à toutes les caisses après « Enregistrer ».</p>`+
       `<div class="tabs" style="flex-wrap:wrap;overflow:visible">${tabs}</div>`+
       (cat ? `<div class="row" style="margin:8px 0 10px;flex-wrap:wrap"><button class="ghost" data-ce="editcat">Modifier la catégorie</button><button class="ghost" data-ce="catleft" aria-label="Déplacer la catégorie vers la gauche">◀</button><button class="ghost" data-ce="catright" aria-label="Déplacer la catégorie vers la droite">▶</button></div>` : "")+
       (cat ? (rows ? `<div class="olist" style="max-height:320px">${rows}</div>` : `<p class="detail">Aucune boisson dans cette catégorie.</p>`)+`<button class="ghost" data-ce="adddrink">＋ Ajouter une boisson</button>` : `<p class="sub">Créez d'abord une catégorie.</p>`)+
@@ -1122,8 +1178,83 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     var ok = false;
     try { var db = await getDb(); if(db){ await db.doc("catalogue/main").set(c); ok = true; } } catch(e){}
     ce.dirty = false;
-    toast("Catalogue enregistré");
+    toast(ok ? "Catalogue enregistré pour toutes les caisses" : "Catalogue enregistré sur cette tablette seulement : connexion requise pour le partager.");
     if(adm) viewAdmin();
+  }
+
+  /* ---------- Sauvegarde / restauration ---------- */
+  function backupBuild(){
+    return {
+      app:"mazbar", format:1, version:APP_VERSION, ts:Date.now(), device:cfg.device,
+      catalogue:{categories:CATEGORIES, drinks:DRINKS},
+      orders:readOrders().map(function(o){ var x = Object.assign({}, o); delete x.synced; return x; }),
+      pointages:readPts()
+    };
+  }
+  async function saveText(name, text, mime){
+    var dl = null;
+    try { dl = (window.claude && claude.use) ? await claude.use("downloads") : null; } catch(e){}
+    if(dl){
+      try { await dl.save({filename:name, data:text}); return true; }
+      catch(err){ if(!err || err.code !== "declined") toast("Enregistrement impossible ("+((err && err.code)||"erreur")+")"); return false; }
+    }
+    try {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], {type:(mime||"text/plain")+";charset=utf-8"}));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      return true;
+    } catch(e){ toast("Enregistrement indisponible dans cette vue"); return false; }
+  }
+  async function backupSave(){
+    var b = backupBuild();
+    var ok = await saveText("mazbar-sauvegarde-"+new Date().toISOString().slice(0,10)+".json", JSON.stringify(b, null, 1), "application/json");
+    if(ok) toast("Sauvegarde créée : "+b.orders.length+" commande(s), "+b.catalogue.drinks.length+" boisson(s). Gardez le fichier en lieu sûr.", 6000);
+  }
+  function backupPick(){ $("bkFile").value = ""; $("bkFile").click(); }
+  async function backupRead(file){
+    if(!file) return;
+    try {
+      var b = JSON.parse(await file.text());
+      if(!b || b.app !== "mazbar" || !Array.isArray(b.orders)) throw new Error("format");
+      if(!adm){ toast("Ouvrez l'espace Admin avant de restaurer."); return; }
+      adm.bk = b; viewBackupConfirm();
+    } catch(e){ toast("Fichier de sauvegarde illisible ou d'un autre format."); }
+  }
+  function viewBackupConfirm(){
+    var b = adm.bk, n = b.orders.length, d = ((b.catalogue && b.catalogue.drinks) || []).length;
+    openSheet(
+      `<div class="center"><h2>Restaurer la sauvegarde ?</h2><p class="sub">Sauvegarde du ${new Date(b.ts).toLocaleDateString("fr-FR")} (version ${esc(b.version||"?")}) : ${n} commande(s), ${d} boisson(s).</p>`+
+      `<p class="detail">Le catalogue actuel sera remplacé. Les commandes et pointages absents de cette tablette seront ajoutés ; rien n'est supprimé.</p>`+
+      `<div class="row" style="justify-content:center;margin-top:20px"><button class="ghost" data-adminback>Annuler</button>`+
+      `<button class="pay" style="width:auto;padding:0 32px;min-height:64px;font-size:22px" data-bkok>Restaurer</button></div></div>`
+    );
+  }
+  function backupApply(){
+    var b = adm && adm.bk; if(!b) return;
+    var added = 0, have = {}, cur = readOrders();
+    cur.forEach(function(o){ have[o.id] = true; });
+    b.orders.forEach(function(o){
+      if(!o || !o.id || have[o.id] || !Array.isArray(o.items)) return;
+      cur.push({id:String(o.id), n:o.n, ts:Number(o.ts)||Date.now(), items:o.items, total:Number(o.total)||0, method:String(o.method||""),
+        paid:Number(o.paid)||0, change:Number(o.change)||0, ref:String(o.ref||""), device:String(o.device||""), synced:false});
+      have[o.id] = true; added++;
+    });
+    cur.sort(function(x,y){ return x.ts - y.ts; });
+    writeOrders(cur);
+    var pts = readPts(), bp = b.pointages || {};
+    Object.keys(bp).forEach(function(d){ if(!pts[d] || (bp[d].ts||0) > (pts[d].ts||0)) pts[d] = bp[d]; });
+    try { localStorage.setItem(PT_KEY, JSON.stringify(pts)); } catch(e){}
+    var c = sanitizeCatalogue(Object.assign({}, b.catalogue || {}, {ts:Date.now(), device:cfg.device}));
+    if(c){
+      try { localStorage.setItem(CAT_KEY, JSON.stringify(c)); } catch(e){}
+      applyCatalogue(c);
+      getDb().then(function(db){ if(db) return db.doc("catalogue/main").set(c); }).catch(function(){});
+    }
+    if(b.device && cfg.device === "Caisse 1"){ cfg.device = String(b.device).slice(0,40); saveCfg(); }
+    syncOrders();
+    adm.bk = null;
+    toast("Sauvegarde restaurée : "+added+" commande(s) ajoutée(s).", 5000);
+    return showAdmin();
   }
 
   /* ---------- Pointage de caisse ---------- */
@@ -1275,10 +1406,117 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 
   $("btnSettings").addEventListener("click", viewSettings);
 
+  /* ---------- Stockage serveur : base Netlify (fonction « data », Netlify Blobs) ---------- */
+  /* Les trois fonctions ci-dessous remplacent celles, du même nom, définies plus haut (stockage local). */
+  var DATA_URL = "/.netlify/functions/data";
+  function dataCall(action, data, admin){
+    var headers = {"Content-Type":"application/json", "x-caisse-token":cfg.token || ""};
+    if(admin && window.__adminHash) headers["x-admin-hash"] = window.__adminHash;
+    return fetch(DATA_URL, {method:"POST", headers:headers, body:JSON.stringify(Object.assign({action:action}, data || {}))}).then(function(res){
+      return res.json().catch(function(){ return null; }).then(function(j){
+        if(!res.ok){
+          var e = new Error((j && j.error) || ("Erreur "+res.status));
+          e.status = res.status; e.serverCode = j && j.code;
+          e.code = (res.status === 401 || res.status === 403) ? "invalid_argument" : "unavailable";
+          throw e;
+        }
+        return j;
+      });
+    }, function(){ var e = new Error("Pas de connexion internet."); e.code = "network"; throw e; });
+  }
+  async function pinExists(){ var j = await dataCall("config_get"); return !!j.pinSet; }
+  async function pinVerify(h){
+    try {
+      var j = await dataCall("pin_check", {hash:h});
+      if(j.ok) return {ok:true};
+      return {ok:false, msg: j.noPin ? "Aucun code défini." : "Code incorrect."+(j.remaining != null ? " Essais restants : "+j.remaining+"." : "")};
+    } catch(e){
+      if(e.serverCode === "locked") return {ok:false, msg:"Trop d'essais : réessayez dans quelques minutes."};
+      throw e;
+    }
+  }
+  async function pinStore(h){ await dataCall("pin_set", {hash:h}, true); return true; }
+
+  // Petite façade qui imite l'interface « db » utilisée par le reste de la caisse
+  function snapOf(exists, data, id){ return {exists:exists, id:id, data:function(){ return data; }}; }
+  function ndoc(path){
+    var p = path.split("/"), col = p[0], id = p[1];
+    return {
+      id:id,
+      get:function(){
+        if(col === "catalogue") return dataCall("catalogue_get").then(function(j){ return snapOf(!!j.exists, j.data || null, id); });
+        if(col === "pointages") return dataCall("pointage_get", {date:id}, true).then(function(j){ return snapOf(!!j.exists, j.data || null, id); });
+        return Promise.reject(new Error("collection inconnue"));
+      },
+      set:function(v){
+        if(col === "orders") return dataCall("order_add", {id:id, order:v});
+        if(col === "catalogue") return dataCall("catalogue_put", {catalogue:v}, true);
+        if(col === "pointages") return dataCall("pointage_put", {date:id, rec:v}, true);
+        return Promise.reject(new Error("collection inconnue"));
+      },
+      delete:function(){ return Promise.reject(new Error("suppression individuelle non prise en charge")); },
+      onSnapshot:function(cb, errCb){            // le catalogue est relu toutes les 20 s : une modification arrive sur toutes les tablettes
+        var stopped = false, last = null, timer = null;
+        function tick(){
+          dataCall("catalogue_get").then(function(j){
+            if(stopped) return;
+            var key = j.exists ? String(j.data && j.data.ts) : "none";
+            if(key !== last){ last = key; cb(snapOf(!!j.exists, j.data || null, id)); }
+            timer = setTimeout(tick, 20000);
+          }, function(e){ if(stopped) return; stopped = true; if(errCb) errCb(e); });
+        }
+        tick();
+        return function(){ stopped = true; clearTimeout(timer); };
+      }
+    };
+  }
+  function ncollection(name){
+    var q = {from:0, limit:1000};
+    var b = {
+      doc:function(id){ return ndoc(name+"/"+id); },
+      where:function(f, op, v){ q.from = v; return b; },
+      orderBy:function(){ return b; },
+      limit:function(n){ q.limit = n; return b; },
+      get:function(){
+        return dataCall("orders_list", {from_ts:q.from, limit:q.limit}, true).then(function(j){
+          var docs = (j.orders || []).map(function(o){ return {id:o.id, data:function(){ return o; }}; });
+          return {docs:docs, size:docs.length};
+        });
+      }
+    };
+    return b;
+  }
+  var netlifyDb = {collection:ncollection, doc:ndoc, deleteAllOrders:function(){ return dataCall("orders_wipe", {}, true); }};
+  window.claude = {use:function(name){ return Promise.resolve(name === "db" && cfg.token ? netlifyDb : null); }};
+
+  function pullSettings(){     // tablette vierge (nom encore par défaut) : on reprend le nom de caisse enregistré sur le serveur
+    if(!cfg.token) return;
+    dataCall("config_get").then(function(j){ if(j.deviceName && cfg.device === "Caisse 1"){ cfg.device = j.deviceName; saveCfg(); } }, function(){});
+  }
+  function pushSettings(){ if(cfg.token) dataCall("settings_put", {deviceName:cfg.device}).catch(function(){}); }
+  function checkBase(){
+    getDb().then(function(db){
+      if(!db){ dbState = "off"; return; }
+      dataCall("config_get").then(function(){ if(dbState !== "denied" && dbState !== "full") dbState = "ok"; },
+        function(e){ dbState = e.code === "invalid_argument" ? "denied" : "off"; });
+    });
+  }
+  function dbLabel(){
+    return {ok:"connectée", off:"injoignable ou code d'accès manquant", denied:"accès refusé (code d'accès incorrect)", full:"pleine", error:"erreur, nouvel essai automatique"}[dbState] || "vérification…";
+  }
+  // Un lien « https://…/#k=VOTRECODE » mémorise le code d'accès (le # ne part jamais vers le serveur)
+  (function(){
+    var m = /[#&]k=([^&]+)/.exec(location.hash || "");
+    if(m){ try { cfg.token = decodeURIComponent(m[1]); saveCfg(); history.replaceState(null, "", location.pathname + location.search); } catch(e){} }
+  })();
+  try { window.__catWait = !localStorage.getItem(CAT_KEY); } catch(e){ window.__catWait = true; }
+
   loadCatalogueLocal();
   renderTabs(); renderCart();
   subscribeCatalogue();
   resumeSolo();
+  pullSettings();
+  setTimeout(checkBase, 1200);
   setTimeout(refreshSolo, 1000);
   setInterval(refreshSolo, 60000);
   if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(function(){}); }

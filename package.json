@@ -1,7 +1,12 @@
 {
   "name": "caisse-boissons",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Caisse de boissons sur tablette avec terminal SumUp Solo (API Cloud)",
-  "engines": { "node": ">=18" }
+  "description": "Mazbar : caisse de boissons sur tablette, terminal SumUp Solo (API Cloud) et base de données Netlify Blobs",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@netlify/blobs": ">=8.2.0"
+  }
 }
