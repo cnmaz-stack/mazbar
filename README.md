@@ -1,5 +1,7 @@
 # Mazbar : caisse de boissons, version Netlify + terminal SumUp Solo
 
+> **Hébergement sur le serveur OVH du club** : voir [`ovh/HEBERGEMENT-OVH.md`](ovh/HEBERGEMENT-OVH.md). Le même dossier `public/` fonctionne sur Netlify et sur OVH.
+
 Caisse de boissons pour tablette Android. Le montant de la commande est envoyé **automatiquement** au terminal **SumUp Solo** (API Cloud de SumUp) : plus aucune ressaisie. Dès que le client a payé, la caisse enregistre la commande toute seule.
 
 ```
