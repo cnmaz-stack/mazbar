@@ -1,0 +1,26 @@
+# Mazbar, version OVH : configuration Apache du dossier du site (sous-domaine de la caisse).
+Options -Indexes
+RewriteEngine On
+
+# Toujours en HTTPS (indispensable pour installer la caisse sur la tablette)
+RewriteCond %{SERVER_PORT} 80
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# Points d'accès de la caisse : api/sumup et api/data
+RewriteRule ^api/(sumup|data)$ api/$1.php [L]
+
+# Fichiers internes : jamais servis directement
+<FilesMatch "^(lib\.php|\.ovhconfig|.*\.md)$">
+  Require all denied
+</FilesMatch>
+
+AddType application/manifest+json .webmanifest
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "no-referrer"
+  Header always set X-Frame-Options "DENY"
+  <Files "sw.js">
+    Header set Cache-Control "no-cache"
+  </Files>
+</IfModule>

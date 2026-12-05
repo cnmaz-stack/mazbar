@@ -345,7 +345,10 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   var pay = null;           // état de la modale de paiement
   var timer = null;
   /* ---------- Réglages (nom de la caisse) ---------- */
-  var APP_VERSION = "1.1.0", APP_DATE = "04/11/2026";   // à incrémenter à chaque mise à jour
+  var APP_VERSION = "1.2.0", APP_DATE = "05/12/2026";   // à incrémenter à chaque mise à jour
+  // Points d'accès du serveur, relatifs à la page : api/sumup et api/data.
+  // OVH : fichiers PHP (ovh/web/api). Netlify : redirigés vers les fonctions par netlify.toml.
+  var API_BASE = "api/";
   var CFG_KEY = "caisse-cfg";
   function loadCfg(){
     var d = {device:"Caisse 1", token:""};
@@ -363,14 +366,14 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       `<h2>Réglages</h2><p class="sub">Le code d'accès est mémorisé sur cette tablette ; le reste est enregistré sur le serveur.</p>`+
       `<div class="form">`+
       `<label class="field"><span>Nom de cette caisse (visible dans l'historique)</span><input id="cfgDev" value="${esc(cfg.device)}" placeholder="ex. Bar, Terrasse" autocomplete="off" spellcheck="false"></label>`+
-      `<label class="field"><span>Code d'accès de la caisse (variable CAISSE_TOKEN)</span><input id="cfgTok" type="password" value="${esc(cfg.token)}" placeholder="Le code défini dans Netlify" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`+
+      `<label class="field"><span>Code d'accès de la caisse (variable CAISSE_TOKEN)</span><input id="cfgTok" type="password" value="${esc(cfg.token)}" placeholder="Le code défini sur le serveur" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`+
       `</div>`+
       `<div class="figures"><h3 style="margin:0 0 8px;font-size:20px">Terminal SumUp Solo</h3>`+
       `<div class="row" style="margin-bottom:12px"><button class="ghost" data-solotest>Tester la connexion</button></div>`+
       `<label class="field"><span>Appairer un Solo (code affiché sur le terminal)</span><input id="cfgPair" placeholder="8 ou 9 caractères" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>`+
       `<div class="row" style="margin:10px 0"><button class="ghost" data-solopair>Appairer</button></div>`+
       `<p class="detail" id="soloMsg" role="status"></p></div>`+
-      `<p class="detail" style="margin:12px 0 0">Version ${APP_VERSION} (${APP_DATE}) · Netlify + SumUp Solo</p>`+
+      `<p class="detail" style="margin:12px 0 0">Version ${APP_VERSION} (${APP_DATE}) · SumUp Solo</p>`+
       `<p class="detail" style="margin:4px 0 0">Affichage : ${esc(displayInfo())}<br>Stockage : ${esc(storageText())}<br>Base : ${esc(dbLabel())}<br>Adresse : ${esc(location.host || location.protocol)}</p>`+
       `<div class="row" style="margin-top:12px"><button class="ghost" data-close>Fermer</button><span class="grow"></span><button class="primary" style="margin-top:0" data-save>Enregistrer</button></div>`
     );
@@ -508,13 +511,13 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       '</div><button class="ghost" data-close>Retour à la commande</button>'
     );
   }
-  /* ---------- Paiement par carte : terminal SumUp Solo (API Cloud, via la fonction Netlify) ---------- */
+  /* ---------- Paiement par carte : terminal SumUp Solo (API Cloud, via le serveur : api/sumup) ---------- */
   var SOLO_KEY = "caisse-solo-pending", METHOD_CARD = "Carte (SumUp Solo)";
   var solo = {timer:null, fails:0, cancelling:false, confirming:false, busy:false};
   async function api(action, data){
     var res;
     try {
-      res = await fetch("/.netlify/functions/sumup", {
+      res = await fetch(API_BASE + "sumup", {
         method:"POST",
         headers:{"Content-Type":"application/json", "x-caisse-token":cfg.token || ""},
         body:JSON.stringify(Object.assign({action:action}, data || {}))
@@ -534,7 +537,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 
   async function startSolo(){
     if(solo.busy || !itemCount()) return;
-    if(!cfg.token){ viewSoloError("Code d'accès non renseigné : ouvrez Réglages et saisissez le code défini dans Netlify."); return; }
+    if(!cfg.token){ viewSoloError("Code d'accès non renseigné : ouvrez Réglages et saisissez le code défini sur le serveur."); return; }
     var t = totalCents();
     solo.busy = true; solo.fails = 0; solo.cancelling = false; solo.confirming = false;
     viewSoloWait({total:t, ts:Date.now(), sending:true});
@@ -1406,9 +1409,9 @@ body.fs:not(.show-header) .hdrhandle{display:block}
 
   $("btnSettings").addEventListener("click", viewSettings);
 
-  /* ---------- Stockage serveur : base Netlify (fonction « data », Netlify Blobs) ---------- */
+  /* ---------- Stockage serveur : base de la caisse (api/data : Netlify Blobs ou fichiers sur OVH) ---------- */
   /* Les trois fonctions ci-dessous remplacent celles, du même nom, définies plus haut (stockage local). */
-  var DATA_URL = "/.netlify/functions/data";
+  var DATA_URL = API_BASE + "data";
   function dataCall(action, data, admin){
     var headers = {"Content-Type":"application/json", "x-caisse-token":cfg.token || ""};
     if(admin && window.__adminHash) headers["x-admin-hash"] = window.__adminHash;
