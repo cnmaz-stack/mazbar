@@ -69,6 +69,20 @@ Les données Netlify ne passent pas toutes seules sur OVH. On utilise la sauvega
 1. `./ovh/preparer.sh`, puis renvoyez **uniquement le dossier `mazbar/`** (jamais `mazbar-prive/`, qui contient vos clés et vos données).
 2. Incrémentez toujours `APP_VERSION` dans `public/index.html` et le nom du cache dans `public/sw.js`.
 
+## Gestion des stocks (version 1.3.0)
+
+*Admin → Stocks* donne le stock de chaque boisson suivie, décompté automatiquement à chaque vente, sur toutes les caisses.
+
+- **Suivi et seuils d'alerte** : cochez les boissons à compter (bouteilles, canettes, bières…) et laissez décochées celles qu'on ne compte pas à l'unité (café, cocktails préparés). Le seuil d'alerte signale les boissons à réapprovisionner.
+- **Livraison reçue** : saisissez les quantités reçues, elles s'ajoutent au stock.
+- **Inventaire** : saisissez les quantités comptées, elles remplacent le stock. Faites-le de préférence caisse fermée, toutes les ventes envoyées.
+- **Perte, casse, offert** : sorties sans vente.
+- **Historique des mouvements** : ventes, livraisons, inventaires et pertes, avec export CSV.
+
+À la caisse, chaque tuile suivie indique le stock restant (panier déduit), en orange sous le seuil et « Épuisé » à zéro. La vente d'une boisson épuisée reste possible (le stock peut être faux), avec un avertissement.
+
+Les données sont dans `mazbar-prive/donnees/stock.json` (stock actuel) et `mazbar-prive/donnees/stock-mvts/AAAA-MM.json` (journal par mois). Le stock est compté en unités vendues : une boisson vendue = une unité. Une même fût servi en 25 cl et 50 cl se suit donc comme deux boissons séparées.
+
 ## Sauvegarde et sécurité
 
 - Les données sont dans `mazbar-prive/donnees/` (fichiers JSON lisibles). OVH sauvegarde l'hébergement chaque jour ; gardez en plus une sauvegarde *Admin → Sauvegarder (fichier)* de temps en temps.

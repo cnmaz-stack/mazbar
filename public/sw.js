@@ -1,6 +1,6 @@
 // Service worker minimal : la page de caisse reste ouvrable si le réseau coupe brièvement.
 // Les appels au serveur (api/…, /.netlify/…) ne sont JAMAIS mis en cache.
-const CACHE = "caisse-1.2.0"; // même numéro que APP_VERSION dans index.html
+const CACHE = "caisse-1.3.0"; // même numéro que APP_VERSION dans index.html
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

@@ -90,6 +90,14 @@ header .meta{opacity:.8;font-size:15px}
 }
 .drink.has .badge{display:flex}
 .drink.has{border-color:var(--accent)}
+.drink .stk{display:block;font-size:14px;font-weight:700;color:var(--muted);margin-top:2px}
+.drink .stk.low{color:var(--warn)}
+.drink .stk.out{color:var(--accent)}
+.drink.out{opacity:.6}
+.sqty{width:110px;min-height:48px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px;font:inherit;font-weight:700;text-align:right}
+.stkn{font-family:"Bricolage Grotesque",sans-serif;font-weight:700;font-size:22px;min-width:64px;text-align:right}
+.stkn.low{color:var(--warn)}.stkn.out{color:var(--accent)}
+.sgroup{padding:8px 12px 4px;font-weight:700;color:var(--muted);font-size:14px;border-bottom:1px solid var(--line);background:var(--bg)}
 
 /* Panier */
 .cart{
@@ -345,7 +353,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   var pay = null;           // état de la modale de paiement
   var timer = null;
   /* ---------- Réglages (nom de la caisse) ---------- */
-  var APP_VERSION = "1.2.0", APP_DATE = "05/12/2026";   // à incrémenter à chaque mise à jour
+  var APP_VERSION = "1.3.0", APP_DATE = "07/12/2026";   // à incrémenter à chaque mise à jour
   // Points d'accès du serveur, relatifs à la page : api/sumup et api/data.
   // OVH : fichiers PHP (ovh/web/api). Netlify : redirigés vers les fonctions par netlify.toml.
   var API_BASE = "api/";
@@ -463,11 +471,14 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     }
     var cat = CATEGORIES.filter(function(c){return c.id===currentCat;})[0];
     var list = cat ? DRINKS.filter(function(d){ return d.cat===currentCat && d.active!==false; }) : [];
+    var pend = pendingSold();
     $("grid").innerHTML = list.length ? list.map(function(d){
-      var q = cart[d.id]||0;
-      return '<button class="drink'+(q?' has':'')+'" data-add="'+esc(d.id)+'" style="--tint:'+cat.tint+'">'+
+      var q = cart[d.id]||0, st = stockState(d.id, pend);
+      var r = st ? st.left - q : 0, lv = !st ? "" : r <= 0 ? "out" : (st.min > 0 && r <= st.min ? "low" : "ok");   // reste, panier déduit
+      return '<button class="drink'+(q?' has':'')+(lv==="out"?' out':'')+'" data-add="'+esc(d.id)+'" style="--tint:'+cat.tint+'">'+
         '<span class="badge">'+q+'</span><span class="ico" aria-hidden="true">'+esc(d.ico)+'</span>'+
-        '<span><span class="name">'+esc(d.name)+'</span><br><span class="price">'+fmt(d.price)+'</span></span></button>';
+        '<span><span class="name">'+esc(d.name)+'</span><br><span class="price">'+fmt(d.price)+'</span>'+
+        (st ? '<span class="stk '+lv+'">'+(r<=0 ? 'Épuisé' : 'Stock : '+r)+'</span>' : '')+'</span></button>';
     }).join("") : '<div class="empty" style="grid-column:1/-1">Aucune boisson au catalogue.<br>Ajoutez-en dans Admin › Catalogue des boissons.</div>';
   }
 
@@ -491,6 +502,10 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   }
   function add(id,delta){
     if(window.__catWait) return;      // catalogue pas encore chargé : on ne vend rien
+    if(delta > 0){
+      var st = stockState(id);
+      if(st && st.left - (cart[id]||0) <= 0) toast("Stock épuisé d'après la caisse : vérifiez avant de servir.", 3000);
+    }
     cart[id] = (cart[id]||0)+delta;
     if(cart[id]<=0) delete cart[id];
     renderCart();
@@ -747,6 +762,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     if(ds.bkrestore!==undefined){ backupPick(); return; }
     if(ds.bkok!==undefined){ backupApply(); return; }
     if(ds.ce!==undefined){ catClick(ds.ce, el); return; }
+    if(ds.stk!==undefined){ stockClick(ds.stk, el); return; }
     if(ds.wipe!==undefined){ wipeAll(); return; }
     if(ds.save!==undefined){
       cfg.device = $("cfgDev").value.trim() || "Caisse 1"; cfg.token = $("cfgTok").value.trim();
@@ -838,7 +854,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   function writeOrders(a){ try { localStorage.setItem(ORD_KEY, JSON.stringify(a)); return true; } catch(e){ return false; } }
   function newOrderId(){ return "o"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,7); }
   function recordOrder(no, method, paid, change, ref){
-    var items = Object.keys(cart).map(function(id){ var d = byId[id]; return d ? {name:d.name, qty:cart[id], price:d.price} : null; }).filter(Boolean);
+    var items = Object.keys(cart).map(function(id){ var d = byId[id]; return d ? {id:d.id, name:d.name, qty:cart[id], price:d.price} : null; }).filter(Boolean);
     var total = totalCents();
     var a = readOrders();
     a.push({id:newOrderId(), n:no, ts:Date.now(), items:items, total:total, method:method, paid:(paid>0?paid:total), change:change||0, ref:ref||"", device:cfg.device||"Caisse 1", synced:false});
@@ -876,6 +892,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       var fresh = readOrders();   // relecture : une commande a pu être ajoutée entre-temps
       fresh.forEach(function(o){ if(done[o.id]) o.synced = true; });
       writeOrders(fresh);
+      if(Object.keys(done).length) refreshStock();
     } finally { syncing = false; }
   }
   async function loadAllOrders(){
@@ -1003,7 +1020,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       full: "La base est pleine. Exportez puis videz l'historique pour continuer à enregistrer.",
       error: "Synchronisation en échec, nouvel essai automatique. Les commandes restent sur cette tablette."
     }[dbState] || "État de la base inconnu.";
-    var dis = o.length ? "" : "disabled";
+    var dis = o.length ? "" : "disabled", lowN = stockLowList().length;
     openSheet(
       `<h2>Administration</h2><p class="sub">Historique de toutes les caisses.</p>`+
       `<div class="stats"><div class="stat"><b>${o.length}</b><span>commandes</span></div><div class="stat"><b>${fmt(tot)}</b><span>chiffre d'affaires</span></div><div class="stat"><b>${fmt(avg)}</b><span>panier moyen</span></div></div>`+
@@ -1013,6 +1030,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       `<div class="actions"><button class="pay" style="min-height:64px;font-size:20px" data-export="sum" ${dis}>Exporter les commandes (CSV)</button>`+
       `<button class="ghost" data-export="det" ${dis}>Export détaillé par article</button>`+
       `<button class="ghost" style="grid-column:1/-1;border-color:var(--ink)" data-cat-open>Catalogue des boissons (prix, catégories, visibilité)</button>`+
+      `<button class="ghost" style="grid-column:1/-1;border-color:var(--ink)" data-stk="open">Stocks (livraisons, inventaire, alertes)${lowN ? " · ⚠ "+lowN+" à réapprovisionner" : ""}</button>`+
       `<button class="ghost" style="grid-column:1/-1;border-color:var(--ink)" data-pointage>Pointage de caisse (rapprochement SumUp)</button>`+
       `<button class="ghost" data-bksave>Sauvegarder (fichier)</button><button class="ghost" data-bkrestore>Restaurer une sauvegarde</button>`+
       `<button class="ghost" data-newpin>Changer le code</button><button class="ghost danger" data-wipeask ${dis}>Vider l'historique</button></div>`+
@@ -1185,13 +1203,225 @@ body.fs:not(.show-header) .hdrhandle{display:block}
     if(adm) viewAdmin();
   }
 
+  /* ---------- Stocks ---------- */
+  /* Le stock de référence est sur le serveur (api/data : stock_get). Chaque commande reçue par le serveur
+     y est décomptée. La tablette retire en plus les commandes pas encore envoyées et le panier en cours. */
+  var STOCK_KEY = "caisse-stock";
+  var STOCK_TYPES = {
+    reception:{title:"Livraison reçue", sub:"Quantités reçues, ajoutées au stock.", btn:"Ajouter au stock", label:"Reçu", done:"Livraison enregistrée"},
+    inventaire:{title:"Inventaire", sub:"Quantités comptées : elles remplacent le stock. Laissez vide ce que vous n'avez pas compté.", btn:"Enregistrer l'inventaire", label:"Compté", done:"Inventaire enregistré"},
+    perte:{title:"Perte, casse, offert", sub:"Quantités sorties sans vente, retirées du stock.", btn:"Retirer du stock", label:"Sorti", done:"Sortie de stock enregistrée"}
+  };
+  var MV_LABEL = {vente:"Vente", reception:"Livraison", inventaire:"Inventaire", perte:"Perte / casse"};
+  var stock = (function(){ try { var x = JSON.parse(localStorage.getItem(STOCK_KEY)||"null"); if(x && x.drinks) return x; } catch(e){} return {drinks:{}, ts:0}; })();
+  function setStock(j){
+    if(!j || !j.drinks || Array.isArray(j.drinks)) j = {drinks:{}, ts:(j && j.ts) || 0};
+    stock = {drinks:j.drinks, ts:j.ts||0};
+    try { localStorage.setItem(STOCK_KEY, JSON.stringify(stock)); } catch(e){}
+    renderGrid();
+  }
+  var stockBusy = false;
+  function refreshStock(){
+    if(!cfg.token || stockBusy) return Promise.resolve();
+    stockBusy = true;
+    return dataCall("stock_get").then(function(j){ stockBusy = false; if(!stock.ts || j.ts !== stock.ts || JSON.stringify(j.drinks) !== JSON.stringify(stock.drinks)) setStock(j); },
+      function(){ stockBusy = false; });
+  }
+  function drinkIdByName(n){ for(var i=0; i<DRINKS.length; i++) if(DRINKS[i].name === n) return DRINKS[i].id; return ""; }
+  function pendingSold(){   // ventes de cette tablette pas encore comptées par le serveur
+    var m = {};
+    readOrders().forEach(function(o){
+      if(o.synced) return;
+      (o.items||[]).forEach(function(i){ var id = (i.id && stock.drinks[i.id]) ? i.id : drinkIdByName(i.name); if(id) m[id] = (m[id]||0) + i.qty; });
+    });
+    return m;
+  }
+  // {left, min, level: ok|low|out} pour une boisson suivie, sinon null. « left » ne retire pas le panier.
+  function stockState(id, pend){
+    var s = stock.drinks[id]; if(!s || !s.track) return null;
+    var left = (s.qty||0) - ((pend || pendingSold())[id] || 0), min = s.min || 0;
+    return {left:left, min:min, level: left <= 0 ? "out" : (min > 0 && left <= min ? "low" : "ok")};
+  }
+  function stockLowList(){
+    var pend = pendingSold();
+    return DRINKS.filter(function(d){ var st = stockState(d.id, pend); return st && st.level !== "ok"; });
+  }
+  function stockErr(e){
+    if(e && e.serverCode === "admin_required") return "Session administrateur expirée : rouvrez l'espace Admin.";
+    return (e && e.message) || "Erreur inconnue.";
+  }
+  async function openStock(){
+    openSheet('<div class="center"><h2>Stocks</h2><p class="sub">Chargement…</p></div>');
+    await refreshStock();
+    if(adm) viewStock();
+  }
+  function stockRowsByCat(fn, keep){
+    return CATEGORIES.map(function(c){
+      var ds = DRINKS.filter(function(d){ return d.cat === c.id && (!keep || keep(d)); });
+      if(!ds.length) return "";
+      return '<div class="sgroup">'+esc(c.ico)+' '+esc(c.label)+'</div>' + ds.map(fn).join("");
+    }).join("");
+  }
+  function viewStock(){
+    var pend = pendingSold(), low = stockLowList();
+    var isTracked = function(d){ return !!stockState(d.id, pend); };
+    var tracked = DRINKS.filter(isTracked).length, untracked = DRINKS.length - tracked;
+    var rows = stockRowsByCat(function(d){
+      var st = stockState(d.id, pend);
+      return '<div class="crow"><span class="cico" aria-hidden="true">'+esc(d.ico)+'</span>'+
+        '<span class="cname"><b>'+esc(d.name)+'</b><small>'+(st.min ? 'Seuil d\'alerte : '+st.min : 'Pas de seuil d\'alerte')+(d.active===false?' · masquée':'')+'</small></span>'+
+        '<span class="stkn '+st.level+'">'+(st.left<=0 ? (st.left<0 ? st.left+' · épuisé' : 'Épuisé') : st.left)+'</span></div>';
+    }, isTracked);
+    openSheet(
+      `<h2>Stocks</h2><p class="sub">Quantités en stock, décomptées à chaque vente sur toutes les caisses.</p>`+
+      (low.length ? `<p class="detail" style="margin:0 0 8px;color:var(--warn);font-weight:700">⚠ À réapprovisionner : ${low.map(function(d){ return esc(d.name); }).join(", ")}</p>`
+        : tracked ? `<p class="detail" style="margin:0 0 8px">Aucune boisson sous son seuil d'alerte.</p>` : `<p class="detail" style="margin:0 0 8px">Aucune boisson suivie pour l'instant : commencez par un inventaire ou une livraison, ou choisissez les boissons dans « Suivi et seuils ».</p>`)+
+      (rows ? `<div class="olist" style="max-height:340px">${rows}</div>` : "")+
+      (untracked && tracked ? `<p class="detail" style="margin:-8px 0 12px">${untracked} boisson(s) non suivie(s) (cafés, cocktails…) : voir « Suivi et seuils d'alerte ».</p>` : "")+
+      `<div class="actions"><button class="pay" style="min-height:64px;font-size:20px" data-stk="form" data-type="reception">Livraison reçue</button>`+
+      `<button class="ghost" data-stk="form" data-type="inventaire">Inventaire</button>`+
+      `<button class="ghost" data-stk="form" data-type="perte">Perte, casse, offert</button>`+
+      `<button class="ghost" data-stk="config">Suivi et seuils d'alerte</button>`+
+      `<button class="ghost" style="grid-column:1/-1" data-stk="history">Historique des mouvements</button></div>`+
+      `<div class="row" style="margin-top:16px"><button class="ghost" data-adminback>Retour</button><span class="grow"></span><button class="ghost" data-stk="open">Actualiser</button></div>`
+    );
+  }
+  function viewStockForm(type){
+    var t = STOCK_TYPES[type], pend = pendingSold();
+    adm.stk = {type:type};
+    var rows = stockRowsByCat(function(d){
+      var st = stockState(d.id, pend);
+      return '<div class="crow"><span class="cico" aria-hidden="true">'+esc(d.ico)+'</span>'+
+        '<span class="cname"><b>'+esc(d.name)+'</b><small>'+(st ? 'En stock : '+st.left : 'Pas encore suivie')+'</small></span>'+
+        '<input class="sqty" data-sq="'+esc(d.id)+'" type="number" inputmode="numeric" min="0" step="1" placeholder="'+(type==="inventaire" && st ? st.left : '0')+'" aria-label="'+t.label+' : '+esc(d.name)+'"></div>';
+    });
+    openSheet(
+      `<h2>${t.title}</h2><p class="sub">${t.sub} En unités vendues (bouteilles, canettes, verres…).</p>`+
+      `<div class="olist" style="max-height:380px">${rows}</div>`+
+      `<label class="field"><span>Remarque (facultatif)</span><input id="stkNote" maxlength="120" autocomplete="off" placeholder="${type==="reception"?"ex. Livraison Metro, facture n°…":type==="perte"?"ex. Bouteille cassée, offert aux bénévoles":"ex. Inventaire de fin de saison"}"></label>`+
+      `<div class="err" role="alert" id="stkErr"></div>`+
+      `<div class="row" style="margin-top:12px"><button class="ghost" data-stk="back">Annuler</button><span class="grow"></span>`+
+      `<button class="pay" style="width:auto;padding:0 32px;min-height:64px;font-size:22px" data-stk="formok">${t.btn}</button></div>`
+    );
+  }
+  async function stockFormOk(btn){
+    var f = adm && adm.stk; if(!f) return;
+    var lines = [], bad = false;
+    document.querySelectorAll("[data-sq]").forEach(function(inp){
+      var v = inp.value.trim(); if(v === "") return;
+      var n = Number(v);
+      if(!Number.isInteger(n) || n < 0 || n > 1000000){ bad = true; inp.style.borderColor = "var(--accent)"; return; }
+      if(f.type !== "inventaire" && n === 0) return;
+      lines.push({drink:inp.dataset.sq, qty:n});
+    });
+    var err = $("stkErr");
+    if(bad){ err.textContent = "Quantités en nombres entiers, sans virgule."; return; }
+    if(!lines.length){ err.textContent = "Saisissez au moins une quantité."; return; }
+    if(f.type === "inventaire" && readOrders().some(function(o){ return !o.synced; })){
+      err.textContent = "Des ventes de cette tablette ne sont pas encore envoyées au serveur : attendez le retour de la connexion avant l'inventaire."; return;
+    }
+    btn.disabled = true;
+    try {
+      var j = await dataCall("stock_move", {type:f.type, lines:lines, note:$("stkNote").value.trim(), device:cfg.device}, true);
+      setStock(j); adm.stk = null;
+      toast(STOCK_TYPES[f.type].done+" : "+lines.length+" boisson(s)");
+      viewStock();
+    } catch(e){ btn.disabled = false; err.textContent = stockErr(e); }
+  }
+  function viewStockConfig(){
+    var rows = stockRowsByCat(function(d){
+      var s = stock.drinks[d.id] || {}, on = !!s.track;
+      return '<div class="crow"><span class="cico" aria-hidden="true">'+esc(d.ico)+'</span>'+
+        '<span class="cname"><b>'+esc(d.name)+'</b><small>'+(on ? 'En stock : '+(s.qty||0) : 'Non suivie (ex. café, cocktail préparé)')+'</small></span>'+
+        '<label class="check" style="margin:0"><input type="checkbox" data-strack="'+esc(d.id)+'" '+(on?'checked':'')+'> Suivre</label>'+
+        '<input class="sqty" data-smin="'+esc(d.id)+'" type="number" inputmode="numeric" min="0" step="1" value="'+(s.min||"")+'" placeholder="Seuil" aria-label="Seuil d\'alerte : '+esc(d.name)+'"></div>';
+    });
+    openSheet(
+      `<h2>Suivi et seuils d'alerte</h2><p class="sub">Cochez les boissons dont le stock est compté. Sous le seuil, la boisson est signalée « à réapprovisionner ».</p>`+
+      `<div class="olist" style="max-height:420px">${rows}</div>`+
+      `<div class="err" role="alert" id="stkErr"></div>`+
+      `<div class="row" style="margin-top:12px"><button class="ghost" data-stk="back">Annuler</button><span class="grow"></span>`+
+      `<button class="pay" style="width:auto;padding:0 32px;min-height:64px;font-size:22px" data-stk="configok">Enregistrer</button></div>`
+    );
+  }
+  async function stockConfigOk(btn){
+    var list = [], bad = false;
+    DRINKS.forEach(function(d){
+      var cb = document.querySelector('[data-strack="'+CSS.escape(d.id)+'"]'), mi = document.querySelector('[data-smin="'+CSS.escape(d.id)+'"]');
+      if(!cb) return;
+      var v = mi.value.trim(), n = v === "" ? 0 : Number(v);
+      if(!Number.isInteger(n) || n < 0){ bad = true; mi.style.borderColor = "var(--accent)"; return; }
+      var s = stock.drinks[d.id];
+      if(!s && !cb.checked && !n) return;                         // rien à enregistrer pour cette boisson
+      if(s && !!s.track === cb.checked && (s.min||0) === n) return;
+      list.push({drink:d.id, track:cb.checked, min:n});
+    });
+    if(bad){ $("stkErr").textContent = "Seuils en nombres entiers."; return; }
+    if(!list.length){ viewStock(); return; }
+    btn.disabled = true;
+    try { setStock(await dataCall("stock_config", {drinks:list}, true)); toast("Réglages des stocks enregistrés"); viewStock(); }
+    catch(e){ btn.disabled = false; $("stkErr").textContent = stockErr(e); }
+  }
+  async function viewStockHistory(){
+    openSheet('<div class="center"><h2>Historique des mouvements</h2><p class="sub">Chargement…</p></div>');
+    var j; try { j = await dataCall("stock_history", {from_ts: Date.now() - 400*86400000}, true); }
+    catch(e){ openSheet('<div class="center"><h2>Historique des mouvements</h2><p class="sub">'+esc(stockErr(e))+'</p><button class="ghost" data-stk="back">Retour</button></div>'); return; }
+    if(!adm) return;
+    adm.mv = j.mvts || [];
+    var rows = adm.mv.slice(0, 150).map(function(m){
+      var d = new Date(m.ts);
+      return '<div class="orow" style="grid-template-columns:140px 1fr auto auto"><span>'+d.toLocaleDateString("fr-FR")+' '+d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})+'</span>'+
+        '<span>'+esc(m.name)+' · '+esc(MV_LABEL[m.type]||m.type)+(m.note?' · '+esc(m.note):'')+(m.device?' · '+esc(m.device):'')+'</span>'+
+        '<span class="t" style="color:'+(m.delta<0?'var(--warn)':'var(--ok)')+'">'+(m.delta>0?'+':m.delta<0?'−':'')+Math.abs(m.delta)+'</span><span class="t">= '+m.after+'</span></div>';
+    }).join("");
+    openSheet(
+      `<h2>Historique des mouvements</h2><p class="sub">Ventes, livraisons, inventaires et pertes des 13 derniers mois, du plus récent au plus ancien.</p>`+
+      (rows ? `<div class="olist" style="max-height:420px">${rows}</div>`+(adm.mv.length>150?`<p class="detail" style="margin:-8px 0 16px">Les 150 derniers mouvements sont affichés ; l'export contient tout (${adm.mv.length}).</p>`:"") : `<p class="sub">Aucun mouvement pour le moment.</p>`)+
+      `<div class="row" style="margin-top:12px"><button class="ghost" data-stk="back">Retour</button><span class="grow"></span>`+
+      `<button class="ghost" data-stk="csv" ${adm.mv.length?"":"disabled"}>Exporter (CSV)</button></div>`
+    );
+  }
+  function stockCsv(){
+    var rows = [["Date","Heure","Boisson","Mouvement","Quantité","Stock après","Remarque","Caisse","Commande"]];
+    (adm.mv||[]).slice().reverse().forEach(function(m){
+      var d = new Date(m.ts);
+      rows.push([d.toLocaleDateString("fr-FR"), d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"}), m.name, MV_LABEL[m.type]||m.type, m.delta, m.after, m.note||"", m.device||"", m.ref||""]);
+    });
+    var csv = "﻿" + rows.map(function(r){ return r.map(csvCell).join(";"); }).join("\r\n");
+    saveText("stocks-mouvements-"+new Date().toISOString().slice(0,10)+".csv", csv, "text/csv").then(function(ok){ if(ok) toast("Export lancé : vérifiez vos téléchargements"); });
+  }
+  // Restauration d'une sauvegarde : le stock n'est repris que si le serveur n'en a encore aucun (changement d'hébergement).
+  async function restoreStock(bs){
+    try {
+      var cur = await dataCall("stock_get");
+      if(cur.drinks && Object.keys(cur.drinks).length) return;
+      var ids = Object.keys(bs.drinks);
+      await dataCall("stock_config", {drinks:ids.map(function(id){ var s = bs.drinks[id]; return {drink:id, track:!!s.track, min:s.min||0}; })}, true);
+      var lines = ids.filter(function(id){ return bs.drinks[id].track; }).map(function(id){ return {drink:id, qty:Math.max(0, bs.drinks[id].qty||0)}; });
+      if(lines.length) await dataCall("stock_move", {type:"inventaire", lines:lines, note:"Reprise d'une sauvegarde", device:cfg.device}, true);
+      refreshStock();
+    } catch(e){ toast("Stock de la sauvegarde non repris : "+stockErr(e), 5000); }
+  }
+  function stockClick(a, el){
+    if(!adm) return;
+    if(a === "open") return openStock();
+    if(a === "back"){ adm.stk = null; return viewStock(); }
+    if(a === "form") return viewStockForm(el.dataset.type);
+    if(a === "formok") return stockFormOk(el);
+    if(a === "config") return viewStockConfig();
+    if(a === "configok") return stockConfigOk(el);
+    if(a === "history") return viewStockHistory();
+    if(a === "csv") return stockCsv();
+  }
+
   /* ---------- Sauvegarde / restauration ---------- */
   function backupBuild(){
     return {
       app:"mazbar", format:1, version:APP_VERSION, ts:Date.now(), device:cfg.device,
       catalogue:{categories:CATEGORIES, drinks:DRINKS},
       orders:readOrders().map(function(o){ var x = Object.assign({}, o); delete x.synced; return x; }),
-      pointages:readPts()
+      pointages:readPts(),
+      stock:stock
     };
   }
   async function saveText(name, text, mime){
@@ -1253,6 +1483,7 @@ body.fs:not(.show-header) .hdrhandle{display:block}
       applyCatalogue(c);
       getDb().then(function(db){ if(db) return db.doc("catalogue/main").set(c); }).catch(function(){});
     }
+    if(b.stock && b.stock.drinks && Object.keys(b.stock.drinks).length) restoreStock(b.stock);
     if(b.device && cfg.device === "Caisse 1"){ cfg.device = String(b.device).slice(0,40); saveCfg(); }
     syncOrders();
     adm.bk = null;
@@ -1522,6 +1753,8 @@ body.fs:not(.show-header) .hdrhandle{display:block}
   setTimeout(checkBase, 1200);
   setTimeout(refreshSolo, 1000);
   setInterval(refreshSolo, 60000);
+  setTimeout(refreshStock, 800);
+  setInterval(refreshStock, 30000);
   if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(function(){}); }
 })();
 </script>
