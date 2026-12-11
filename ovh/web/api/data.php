@@ -2,7 +2,8 @@
 // Mazbar, version OVH : base de données de la caisse.
 // Même fonctionnement que netlify/functions/data.mjs, mais les données sont des fichiers JSON
 // rangés dans le dossier privé « mazbar-prive/donnees » (hors du site web), au lieu de Netlify Blobs :
-//   config.json, catalogue.json, orders/AAAA-MM-JJ/<caisse>.json, pointages/AAAA-MM-JJ.json
+//   config.json, catalogue.json, orders/AAAA-MM-JJ/<caisse>.json, pointages/AAAA-MM-JJ.json,
+//   stock.json (quantités, seuils), stock-mvts/AAAA-MM.json (journal des mouvements de stock)
 //
 // Accès :
 //  - tout appel exige le code d'accès de la caisse (en-tête x-caisse-token = CAISSE_TOKEN) ;
@@ -20,6 +21,9 @@ const MAX_CATALOGUE_BYTES = 200 * 1024;
 const MAX_POINTAGE_BYTES = 100 * 1024;
 const LIST_LIMIT = 1500;
 const LIST_BYTES = 4 * 1024 * 1024;
+const STOCK_MAX = 1000000;            // quantité maximale par boisson
+const STOCK_TYPES = ['reception', 'inventaire', 'perte'];
+const STOCK_HISTORY_LIMIT = 5000;
 
 // --- stockage : un fichier JSON par clé, écritures atomiques, verrou par clé -----------------------
 final class Store
@@ -89,7 +93,13 @@ final class Store
     /** @return string[] les clés des commandes, triées */
     public function orderKeys(): array
     {
-        $files = glob($this->dir . '/orders/*/*.json') ?: [];
+        return $this->keys('orders/*/*.json');
+    }
+
+    /** @return string[] les clés correspondant au motif, triées */
+    public function keys(string $pattern): array
+    {
+        $files = glob($this->dir . '/' . $pattern) ?: [];
         $keys = [];
         foreach ($files as $f) $keys[] = substr($f, strlen($this->dir) + 1, -5);
         sort($keys);
@@ -183,7 +193,10 @@ function clean_order($id, $o): array
         $qty = int_in(is_array($i) ? ($i['qty'] ?? null) : null, 1, 9999);
         $price = int_in(is_array($i) ? ($i['price'] ?? null) : null, 0, 10000000);
         if ($qty === null || $price === null) throw fail(400, 'bad_order', 'Ligne de commande invalide.');
-        $items[] = ['name' => str($i['name'] ?? '', 60), 'qty' => $qty, 'price' => $price];
+        $line = ['name' => str($i['name'] ?? '', 60), 'qty' => $qty, 'price' => $price];
+        $did = str($i['id'] ?? '', 40);
+        if ($did !== '') $line['id'] = $did;   // identifiant de la boisson : sert au décompte du stock
+        $items[] = $line;
     }
     return [
         'id' => (string) $id,
@@ -230,6 +243,73 @@ function clean_catalogue($c): array
     $out = ['categories' => $cats, 'drinks' => $drinks, 'device' => str($c['device'] ?? '', 40)];
     if (strlen(json_out($out)) > MAX_CATALOGUE_BYTES) throw fail(413, 'too_big', 'Catalogue trop volumineux.');
     return $out;
+}
+
+
+// --- stocks ----------------------------------------------------------------------------------------
+// stock.json : {"drinks": {"<id boisson>": {"qty": 24, "min": 6, "track": true, "name": "Cola"}}, "ts": …}
+// Seules les boissons « suivies » (track) sont décomptées. Le journal garde chaque mouvement.
+function stock_read(Store $store): array
+{
+    $s = $store->get('stock');
+    $drinks = is_array($s) && isset($s['drinks']) && is_array($s['drinks']) ? $s['drinks'] : [];
+    return ['drinks' => $drinks, 'ts' => (int) (is_array($s) ? ($s['ts'] ?? 0) : 0)];
+}
+
+function stock_public(array $st): array
+{
+    return ['drinks' => (object) $st['drinks'], 'ts' => $st['ts']];
+}
+
+function catalogue_names(Store $store): array
+{
+    $c = $store->get('catalogue');
+    $names = [];
+    foreach ((is_array($c) ? ($c['drinks'] ?? []) : []) as $d) {
+        if (is_array($d) && isset($d['id'])) $names[(string) $d['id']] = (string) ($d['name'] ?? '');
+    }
+    return $names;
+}
+
+function stock_log(Store $store, array $mvts): void
+{
+    if (!$mvts) return;
+    $byMonth = [];
+    foreach ($mvts as $m) $byMonth[substr(paris_day($m['ts']), 0, 7)][] = $m;
+    foreach ($byMonth as $month => $list) {
+        $store->update("stock-mvts/$month", function ($cur) use ($list) {
+            $old = is_array($cur) && isset($cur['mvts']) && is_array($cur['mvts']) ? $cur['mvts'] : [];
+            return ['mvts' => array_merge($old, $list)];
+        });
+    }
+}
+
+// Décompte une commande reçue. Les lignes sans identifiant (anciennes versions) sont retrouvées par leur nom.
+function stock_sale(Store $store, array $order): void
+{
+    $byName = null;
+    $mvts = [];
+    $store->update('stock', function ($cur) use ($order, $store, &$byName, &$mvts) {
+        $st = is_array($cur) ? $cur : [];
+        $drinks = isset($st['drinks']) && is_array($st['drinks']) ? $st['drinks'] : [];
+        $changed = false;
+        foreach ($order['items'] as $line) {
+            $id = $line['id'] ?? '';
+            if ($id === '' || !isset($drinks[$id])) {
+                if ($byName === null) { $byName = []; foreach (catalogue_names($store) as $k => $n) $byName[$n] = $k; }
+                $id = $byName[$line['name']] ?? '';
+            }
+            if ($id === '' || !isset($drinks[$id]) || empty($drinks[$id]['track'])) continue;
+            $drinks[$id]['qty'] = (int) ($drinks[$id]['qty'] ?? 0) - $line['qty'];
+            $changed = true;
+            $mvts[] = ['ts' => $order['ts'], 'drink' => $id, 'name' => $line['name'], 'delta' => -$line['qty'],
+                'after' => $drinks[$id]['qty'], 'type' => 'vente', 'note' => 'Commande n° ' . $order['n'],
+                'device' => $order['device'], 'ref' => $order['id']];
+        }
+        if (!$changed) return null;
+        return ['drinks' => $drinks, 'ts' => now_ms()];
+    });
+    stock_log($store, $mvts);
 }
 
 // --- actions ---------------------------------------------------------------------------------------
@@ -295,12 +375,16 @@ $actions = [
     'order_add' => function (Store $store, array $input) {
         $order = clean_order($input['id'] ?? null, $input['order'] ?? null);
         $key = 'orders/' . paris_day($order['ts']) . '/' . slug($order['device']);
-        $store->update($key, function ($cur) use ($order) {
+        $added = $store->update($key, function ($cur) use ($order) {
             $list = is_array($cur) && isset($cur['orders']) && is_array($cur['orders']) ? $cur['orders'] : [];
             foreach ($list as $x) if (($x['id'] ?? null) === $order['id']) return null; // déjà reçue : on ne duplique pas
             $list[] = $order;
             return ['orders' => $list];
         });
+        if ($added) {
+            try { stock_sale($store, $order); }   // la vente est enregistrée même si le stock ne peut pas l'être
+            catch (Throwable $e) { error_log('mazbar stock: ' . $e); }
+        }
         return ['ok' => true];
     },
 
@@ -357,6 +441,97 @@ $actions = [
         if (!is_object($rec) || strlen(json_out($rec)) > MAX_POINTAGE_BYTES) throw fail(400, 'bad_pointage', 'Pointage invalide.');
         $store->set("pointages/$date", $rec);
         return ['ok' => true];
+    },
+
+    // Stock affiché sur les tablettes : code d'accès suffisant (lecture seule).
+    'stock_get' => function (Store $store) {
+        return stock_public(stock_read($store));
+    },
+
+    // Livraison (reception : +qté), inventaire (qté comptée) ou perte/casse (−qté), pour une ou plusieurs boissons.
+    'stock_move' => function (Store $store, array $input) {
+        require_admin($store);
+        $type = str($input['type'] ?? '', 20);
+        if (!in_array($type, STOCK_TYPES, true)) throw fail(400, 'bad_type', 'Type de mouvement invalide.');
+        $lines = $input['lines'] ?? null;
+        if (!is_array($lines) || !array_is_list_compat($lines) || count($lines) < 1 || count($lines) > 500) throw fail(400, 'bad_lines', 'Aucune quantité saisie.');
+        $note = str($input['note'] ?? '', 120);
+        $device = str($input['device'] ?? '', 40);
+        $names = catalogue_names($store);
+        $clean = [];
+        foreach ($lines as $l) {
+            $id = str(is_array($l) ? ($l['drink'] ?? '') : '', 40);
+            $qty = int_in(is_array($l) ? ($l['qty'] ?? null) : null, 0, STOCK_MAX);
+            if ($id === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $id) || $qty === null) throw fail(400, 'bad_lines', 'Quantité invalide.');
+            if ($type !== 'inventaire' && $qty === 0) continue;
+            $clean[$id] = $qty;
+        }
+        if (!$clean) throw fail(400, 'bad_lines', 'Aucune quantité saisie.');
+        $ts = now_ms();
+        $mvts = [];
+        $store->update('stock', function ($cur) use ($clean, $type, $note, $device, $names, $ts, &$mvts) {
+            $st = is_array($cur) ? $cur : [];
+            $drinks = isset($st['drinks']) && is_array($st['drinks']) ? $st['drinks'] : [];
+            foreach ($clean as $id => $qty) {
+                $d = $drinks[$id] ?? ['qty' => 0, 'min' => 0, 'track' => true];
+                $before = (int) ($d['qty'] ?? 0);
+                $after = $type === 'reception' ? $before + $qty : ($type === 'perte' ? $before - $qty : $qty);
+                $d['qty'] = $after;
+                $d['track'] = true;                 // saisir un stock active le suivi de la boisson
+                if (isset($names[$id])) $d['name'] = $names[$id];
+                $drinks[$id] = $d;
+                if ($after !== $before || $type === 'inventaire') {
+                    $mvts[] = ['ts' => $ts, 'drink' => $id, 'name' => $d['name'] ?? $id, 'delta' => $after - $before, 'after' => $after,
+                        'type' => $type, 'note' => $note, 'device' => $device, 'ref' => ''];
+                }
+            }
+            return ['drinks' => $drinks, 'ts' => $ts];
+        });
+        stock_log($store, $mvts);
+        return ['ok' => true, 'moves' => count($mvts)] + stock_public(stock_read($store));
+    },
+
+    // Réglages par boisson : suivi oui/non et seuil d'alerte.
+    'stock_config' => function (Store $store, array $input) {
+        require_admin($store);
+        $list = $input['drinks'] ?? null;
+        if (!is_array($list) || !array_is_list_compat($list) || count($list) > 1000) throw fail(400, 'bad_config', 'Réglages invalides.');
+        $names = catalogue_names($store);
+        $set = [];
+        foreach ($list as $x) {
+            $id = str(is_array($x) ? ($x['drink'] ?? '') : '', 40);
+            if ($id === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $id)) throw fail(400, 'bad_config', 'Réglages invalides.');
+            $set[$id] = ['track' => !empty($x['track']), 'min' => int_in($x['min'] ?? 0, 0, STOCK_MAX) ?? 0];
+        }
+        $store->update('stock', function ($cur) use ($set, $names) {
+            $st = is_array($cur) ? $cur : [];
+            $drinks = isset($st['drinks']) && is_array($st['drinks']) ? $st['drinks'] : [];
+            foreach ($set as $id => $v) {
+                $d = $drinks[$id] ?? ['qty' => 0];
+                $d['track'] = $v['track'];
+                $d['min'] = $v['min'];
+                if (isset($names[$id])) $d['name'] = $names[$id];
+                $drinks[$id] = $d;
+            }
+            return ['drinks' => $drinks, 'ts' => now_ms()];
+        });
+        return ['ok' => true] + stock_public(stock_read($store));
+    },
+
+    // Journal des mouvements, du plus récent au plus ancien.
+    'stock_history' => function (Store $store, array $input) {
+        require_admin($store);
+        $fromTs = int_in($input['from_ts'] ?? null, 0, 4000000000000) ?? 0;
+        $fromMonth = $fromTs ? substr(paris_day($fromTs), 0, 7) : '0000-00';
+        $out = [];
+        foreach (array_reverse($store->keys('stock-mvts/*.json')) as $k) {
+            if (substr($k, 11) < $fromMonth) break;
+            $s = $store->get($k);
+            foreach ((is_array($s) ? ($s['mvts'] ?? []) : []) as $m) if (($m['ts'] ?? 0) >= $fromTs) $out[] = $m;
+            if (count($out) >= STOCK_HISTORY_LIMIT) break;
+        }
+        usort($out, fn ($a, $b) => ($b['ts'] ?? 0) <=> ($a['ts'] ?? 0));
+        return ['mvts' => array_slice($out, 0, STOCK_HISTORY_LIMIT)];
     },
 ];
 

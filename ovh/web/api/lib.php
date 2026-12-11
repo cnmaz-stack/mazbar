@@ -42,7 +42,18 @@ function config(): array
     static $cfg = null;
     if ($cfg !== null) return $cfg;
     $file = private_dir() . '/config.php';
-    $cfg = is_file($file) ? (array) require $file : [];
+    $cfg = [];
+    if (is_file($file)) {
+        try {
+            $r = require $file;
+            if (is_array($r)) $cfg = $r;
+            else $GLOBALS['MAZBAR_CONFIG_ERROR'] = "il ne renvoie pas la liste des réglages (les lignes « return [ » et « ]; » ont-elles été modifiées ?)";
+        } catch (Throwable $e) {
+            // On ne donne que le numéro de ligne : le message de PHP pourrait contenir une clé secrète.
+            $GLOBALS['MAZBAR_CONFIG_ERROR'] = 'erreur de syntaxe ligne ' . $e->getLine()
+                . " (vérifiez les apostrophes ' autour des valeurs et la virgule en fin de ligne)";
+        }
+    }
     return $cfg;
 }
 
@@ -79,6 +90,10 @@ function read_request(): ?array
         return null;
     }
     $expected = env('CAISSE_TOKEN');
+    if (!empty($GLOBALS['MAZBAR_CONFIG_ERROR'])) {
+        reply(500, ['error' => 'Le fichier mazbar-prive/config.php est illisible : ' . $GLOBALS['MAZBAR_CONFIG_ERROR'] . '.', 'code' => 'config']);
+        return null;
+    }
     if ($expected === '' || !hash_equals($expected, header_value('x-caisse-token'))) {
         reply(401, ['error' => "Code d'accès de la caisse incorrect ou non configuré.", 'code' => 'bad_token']);
         return null;
